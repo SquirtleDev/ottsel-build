@@ -7,6 +7,7 @@ Nothing identifying is printed. Uses only the standard library.
 import json
 import os
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -15,16 +16,38 @@ API = "https://www.googleapis.com/drive/v3"
 UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
 
 
+def env(name):
+    value = os.environ.get(name, "").strip()
+    if not value:
+        raise SystemExit(f"missing secret: {name}")
+    return value
+
+
 def access_token():
     body = urllib.parse.urlencode({
-        "client_id": os.environ["GOOGLE_CLIENT_ID"],
-        "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
-        "refresh_token": os.environ["GOOGLE_REFRESH_TOKEN"],
+        "client_id": env("GOOGLE_CLIENT_ID"),
+        "client_secret": env("GOOGLE_CLIENT_SECRET"),
+        "refresh_token": env("GOOGLE_REFRESH_TOKEN"),
         "grant_type": "refresh_token",
     }).encode()
     req = urllib.request.Request(TOKEN_URL, data=body)
-    with urllib.request.urlopen(req) as resp:
-        return json.load(resp)["access_token"]
+    try:
+        with urllib.request.urlopen(req) as resp:
+            return json.load(resp)["access_token"]
+    except urllib.error.HTTPError as err:
+        detail = err.read().decode("utf-8", "replace")
+        try:
+            parsed = json.loads(detail)
+            detail = f"{parsed.get('error', '')}: {parsed.get('error_description', '')}"
+        except ValueError:
+            pass
+        raise SystemExit(
+            f"Google token refresh failed ({err.code}) {detail}\n"
+            "invalid_grant = refresh token expired/revoked or issued for a "
+            "different client; invalid_client = client ID/secret mismatch. "
+            "Regenerate the refresh token with this exact client ID/secret "
+            "and update the GOOGLE_REFRESH_TOKEN secret."
+        )
 
 
 def download(token, file_id, dest):
@@ -78,7 +101,7 @@ def main():
     token = access_token()
     cmd = sys.argv[1]
     if cmd == "download-iso":
-        download(token, os.environ["DRIVE_ISO_FILE_ID"], sys.argv[2])
+        download(token, env("DRIVE_ISO_FILE_ID"), sys.argv[2])
         print(f"disc image fetched ({os.path.getsize(sys.argv[2])} bytes)")
     elif cmd == "upload":
         folder = os.environ.get("DRIVE_OUTPUT_FOLDER_ID", "")
