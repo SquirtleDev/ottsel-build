@@ -1,0 +1,81 @@
+name: Build Ottsel (macos-15 fallback)
+
+# Manual only. This repository is public, so:
+# - the disc image is fetched from the owner's private Drive via secrets
+# - the IPA and game data go straight back to that Drive
+# - nothing game-derived is uploaded as an artifact or release (those
+#   would be publicly downloadable from a public repository)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ottsel-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.actor == github.repository_owner
+    runs-on: macos-15
+    timeout-minutes: 350
+    env:
+      ISO_SHA256: 139086ffd50b5713ea71d3faa3d4cb1793291e3c575c0fb5418131d116481e7b
+      GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+      GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      GOOGLE_REFRESH_TOKEN: ${{ secrets.GOOGLE_REFRESH_TOKEN }}
+      DRIVE_ISO_FILE_ID: ${{ secrets.DRIVE_ISO_FILE_ID }}
+      DRIVE_OUTPUT_FOLDER_ID: ${{ secrets.DRIVE_OUTPUT_FOLDER_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Runner info and disk cleanup
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcodebuild -version
+          df -h /
+          # Drop simulator runtimes and caches the build does not need.
+          xcrun simctl delete unavailable || true
+          rm -rf ~/Library/Developer/CoreSimulator/Caches || true
+          brew cleanup -s || true
+          df -h /
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          brew install cmake ninja ripgrep glslang spirv-cross
+          cmake --version | head -1
+          ninja --version
+
+      - name: Fetch and verify the disc image from Drive
+        run: |
+          set -euo pipefail
+          python3 scripts/ottsel-drive.py download-iso "$RUNNER_TEMP/disc.iso"
+          echo "$ISO_SHA256  $RUNNER_TEMP/disc.iso" | shasum -a 256 -c -
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          scripts/build-personal.sh preflight ios
+          scripts/build-personal.sh source
+          df -h /
+          scripts/build-personal.sh tools 3
+          scripts/build-personal.sh extract "$RUNNER_TEMP/disc.iso"
+          rm -f "$RUNNER_TEMP/disc.iso"
+          df -h /
+          scripts/build-personal.sh compile
+          scripts/build-personal.sh pack "$RUNNER_TEMP/OttselData"
+          scripts/build-personal.sh app ios
+          scripts/build-personal.sh package ios "$RUNNER_TEMP/ottsel-${GITHUB_RUN_ID}.ipa"
+          ditto -c -k --keepParent "$RUNNER_TEMP/OttselData" "$RUNNER_TEMP/ottsel-data-${GITHUB_RUN_ID}.zip"
+          ls -lh "$RUNNER_TEMP"/ottsel-*
+
+      - name: Deliver IPA and game data to Drive
+        run: |
+          set -euo pipefail
+          python3 scripts/ottsel-drive.py upload \
+            "$RUNNER_TEMP/ottsel-${GITHUB_RUN_ID}.ipa" \
+            "$RUNNER_TEMP/ottsel-data-${GITHUB_RUN_ID}.zip"
